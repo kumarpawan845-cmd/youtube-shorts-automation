@@ -1,0 +1,109 @@
+name: Daily YouTube Short
+
+on:
+  schedule:
+    # Runs daily at 13:00 UTC (6:30 PM IST / 8:00 AM EST)
+    - cron: '0 13 * * *'
+  workflow_dispatch:
+    inputs:
+      topic:
+        description: 'Optional custom topic override (leave blank for auto-picked Tech/AI fact)'
+        required: false
+        type: string
+        default: ''
+      dry_run:
+        description: 'Render video and metadata only (skip YouTube upload)'
+        required: false
+        type: boolean
+        default: false
+      privacy_status:
+        description: 'Privacy status override'
+        required: false
+        type: choice
+        options:
+          - public
+          - unlisted
+          - private
+        default: public
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-youtube-short
+  cancel-in-progress: false
+
+jobs:
+  generate-and-upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install FFmpeg and caption fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-liberation fonts-dejavu-core
+
+      - name: Install Python dependencies
+        run: pip install --upgrade pip && pip install -r requirements.txt
+
+      - name: Generate and publish YouTube Short
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          CHANNEL_NICHE: ${{ vars.CHANNEL_NICHE || 'Tech and AI facts, hidden features, productivity tips, and emerging breakthroughs' }}
+          CHANNEL_NAME: ${{ vars.CHANNEL_NAME || '' }}
+          TTS_VOICE: ${{ vars.TTS_VOICE || 'en-US-GuyNeural' }}
+          TTS_RATE: ${{ vars.TTS_RATE || '+8%' }}
+          YOUTUBE_PRIVACY_STATUS: ${{ inputs.privacy_status || vars.YOUTUBE_PRIVACY_STATUS || 'public' }}
+          PUBLISH_DELAY_HOURS: ${{ vars.PUBLISH_DELAY_HOURS || '0' }}
+          YOUTUBE_CATEGORY_ID: ${{ vars.YOUTUBE_CATEGORY_ID || '28' }}
+          ENABLE_BACKGROUND_BED: ${{ vars.ENABLE_BACKGROUND_BED || 'true' }}
+        run: |
+          ARGS=()
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          if [ -n "${{ inputs.topic }}" ]; then
+            ARGS+=(--topic "${{ inputs.topic }}")
+          fi
+          python main.py "${ARGS[@]}"
+
+      - name: Upload rendered Short artifact
+        if: always() && hashFiles('build/latest_short.mp4') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: youtube-short-${{ github.run_number }}
+          path: |
+            build/latest_short.mp4
+            build/latest_metadata.json
+          retention-days: 7
+
+      - name: Commit updated topic history
+        if: success() && inputs.dry_run != true
+        run: |
+          if git diff --quiet state/history.json; then
+            echo "No history changes to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state/history.json
+          git commit -m "chore: record uploaded Short #${{ github.run_number }} [skip ci]"
+          git pull --rebase origin "${{ github.ref_name }}"
+          git push origin "HEAD:${{ github.ref_name }}"
