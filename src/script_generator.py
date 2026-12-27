@@ -3,10 +3,22 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
+import time
 from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
+
+logger = logging.getLogger(__name__)
+
+FALLBACK_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-2.5-flash-lite",
+]
+RETRYABLE_HTTP_CODES = {404, 429, 500, 502, 503, 504}
 
 
 class ShortScript(BaseModel):
@@ -216,15 +228,54 @@ def generate_short_script(
         topic_override=topic_override,
     )
 
-    response = client.models.generate_content(
-        model=model,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=ShortScript,
-            temperature=0.85,
-        ),
-    )
+    candidate_models: list[str] = []
+    for candidate in [model, *FALLBACK_MODELS]:
+        if candidate and candidate not in candidate_models:
+            candidate_models.append(candidate)
+
+    response = None
+    last_error: Exception | None = None
+    for idx, active_model in enumerate(candidate_models):
+        attempts = 2 if idx == 0 else 1
+        for attempt in range(1, attempts + 1):
+            try:
+                if active_model != model:
+                    logger.info("Trying fallback Gemini model: %s", active_model)
+                response = client.models.generate_content(
+                    model=active_model,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=ShortScript,
+                        temperature=0.85,
+                    ),
+                )
+                break
+            except Exception as exc:
+                status_code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+                if status_code not in RETRYABLE_HTTP_CODES:
+                    raise
+                last_error = exc
+                wait_s = 3 * attempt
+                logger.warning(
+                    "Gemini model %s returned HTTP %s (attempt %d/%d); %s",
+                    active_model,
+                    status_code,
+                    attempt,
+                    attempts,
+                    f"retrying in {wait_s}s..." if attempt < attempts else "falling back...",
+                )
+                if attempt < attempts:
+                    time.sleep(wait_s)
+        if response is not None:
+            if active_model != model:
+                logger.info("Successfully generated script with fallback model %s.", active_model)
+            break
+
+    if response is None:
+        raise RuntimeError(
+            f"All Gemini candidate models failed ({candidate_models}): {last_error}"
+        ) from last_error
 
     # Prefer SDK-parsed Pydantic object if available, otherwise parse raw JSON text.
     parsed = getattr(response, "parsed", None)
@@ -235,5 +286,5 @@ def generate_short_script(
 
     raw_text = (getattr(response, "text", None) or "").strip()
     if not raw_text:
-        raise RuntimeError(f"Gemini model {model!r} returned an empty response.")
+        raise RuntimeError(f"Gemini returned an empty response.")
     return ShortScript.model_validate(_extract_json_object(raw_text))
