@@ -31,5 +31,16 @@
     "duration_seconds": 35.27,
     "model": "gemini-3.5-flash-lite",
     "created_at": "2026-12-29T20:37:49.716424+00:00"
+  },
+  {
+    "topic": "Extract text from any image instantly using Windows Snipping Tool",
+    "title": "Copy Text From Any Image Instantly in Windows",
+    "video_id": "wd8dWGXYwOw",
+    "youtube_url": "https://youtube.com/shorts/wd8dWGXYwOw",
+    "privacy_status": "public",
+    "publish_at": null,
+    "duration_seconds": 30.83,
+    "model": "gemini-3.5-flash-lite",
+    "created_at": "2026-12-30T23:34:13.420489+00:00"
   }
 ]
